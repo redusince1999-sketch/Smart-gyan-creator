@@ -23,7 +23,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: 3. Use Preinstalled Android SDK
+      - name: 3. Configure Android SDK
         run: |
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
@@ -39,7 +39,7 @@ jobs:
 
       - name: 5. Build Debug APK
         run: |
-          if [ -f "./gradlew" ]; then
+          if [ -x "./gradlew" ]; then
             chmod +x ./gradlew
             ./gradlew :app:assembleDebug --stacktrace
           else
@@ -48,7 +48,12 @@ jobs:
 
       - name: 6. Stage APK
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk SmartCreatorStudio.apk
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "APK not found at $APK_PATH"
+            exit 1
+          fi
+          cp "$APK_PATH" SmartCreatorStudio.apk
           ls -lh SmartCreatorStudio.apk
 
       - name: 7. Upload APK Artifact
@@ -65,4 +70,3 @@ jobs:
           tag_name: v1.0.${{ github.run_number }}
           name: Smart Creator Studio v1.0.${{ github.run_number }}
           files: SmartCreatorStudio.apk
-    
