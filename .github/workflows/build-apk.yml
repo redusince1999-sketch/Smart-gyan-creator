@@ -40,11 +40,18 @@ jobs:
       - name: 5. Build Debug APK
         run: |
           set -o pipefail
-          gradle :app:assembleDebug --stacktrace | tee build.log
-          EXIT_CODE=${PIPESTATUS[0]}
+          GRADLE_CMD="gradle"
+          if [ -x "./gradlew" ]; then
+            chmod +x ./gradlew
+            GRADLE_CMD="./gradlew"
+          fi
+          "$GRADLE_CMD" :app:assembleDebug --console=plain --stacktrace > build.log 2>&1
+          EXIT_CODE=$?
           if [ "$EXIT_CODE" -ne 0 ]; then
-            echo "=== ROOT ERRORS ==="
-            grep -E "FAILURE:|What went wrong:|Caused by:|e: " build.log | head -n 40 || true
+            echo "=== EXACT FAILURE LINES ==="
+            grep -E "FAILURE:|What went wrong:|Execution failed|Caused by:|e: file:|error:" build.log | head -n 60 || true
+            echo "=== LAST 35 LOG LINES ==="
+            tail -n 35 build.log || true
             exit "$EXIT_CODE"
           fi
 
