@@ -39,18 +39,14 @@ jobs:
 
       - name: 5. Build Debug APK
         run: |
-          GRADLE_CMD="gradle"
-          if [ -x "./gradlew" ]; then
+          echo "PWD: $(pwd)"
+          ls -la
+          which gradle || true
+          if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
-            GRADLE_CMD="./gradlew"
-          fi
-          "$GRADLE_CMD" :app:assembleDebug --console=plain > build.log 2>&1
-          EXIT_CODE=$?
-          if [ "$EXIT_CODE" -ne 0 ]; then
-            echo "================ KOTLIN / BUILD ERRORS ================"
-            grep -E "e: file://|FAILURE:|What went wrong:|Execution failed" build.log | head -n 40 || true
-            echo "======================================================="
-            exit "$EXIT_CODE"
+            ./gradlew :app:assembleDebug --stacktrace
+          else
+            gradle :app:assembleDebug --stacktrace
           fi
 
       - name: 6. Stage APK
