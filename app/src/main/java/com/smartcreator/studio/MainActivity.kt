@@ -1,11 +1,9 @@
 package com.smartcreator.studio
 
 import android.Manifest
-import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -74,6 +72,7 @@ class MainActivity : ComponentActivity() {
 
             var branding by remember { mutableStateOf(BrandingConfig()) }
             var faceCam by remember { mutableStateOf(FaceCamConfig()) }
+            var micMuted by remember { mutableStateOf(false) }
             var lastExportedPath by remember { mutableStateOf<String?>(null) }
 
             val queueManager = remember { ImageQueueManager() }
@@ -105,6 +104,63 @@ class MainActivity : ComponentActivity() {
                     startActivity(Intent.createChooser(sendIntent, "Share Recorded Video"))
                 }.onFailure {
                     Toast.makeText(this, "Unable to open share sheet", Toast.LENGTH_SHORT).show()
+                }
+            }
+
+            fun startRecorderService(outFile: File) {
+                val (w, h) = preferences.resolveDimensions()
+                val hasMicPerm = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                val serviceIntent = Intent(this, ScreenCaptureService::class.java).apply {
+                    action = ScreenCaptureService.ACTION_START
+                    putExtra(ScreenCaptureService.EXTRA_WIDTH, w)
+                    putExtra(ScreenCaptureService.EXTRA_HEIGHT, h)
+                    putExtra(ScreenCaptureService.EXTRA_FPS, preferences.fps)
+                    putExtra(ScreenCaptureService.EXTRA_BITRATE, preferences.videoBitrateMbps)
+                    putExtra(ScreenCaptureService.EXTRA_HEVC, preferences.useHevcIfAvailable)
+                    putExtra(ScreenCaptureService.EXTRA_RECORD_MIC, preferences.micEnabled && hasMicPerm)
+                    putExtra(ScreenCaptureService.EXTRA_MIC_MUTED, micMuted)
+                    putExtra(ScreenCaptureService.EXTRA_OUTPUT_PATH, outFile.absolutePath)
+                }
+                ContextCompat.startForegroundService(this, serviceIntent)
+            }
+
+            var pendingOutputFile by remember { mutableStateOf<File?>(null) }
+
+            val runtimePermissionsLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestMultiplePermissions()
+            ) { grants ->
+                val cameraGranted = grants[Manifest.permission.CAMERA] == true ||
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                if (!cameraGranted && faceCam.visible) {
+                    Toast.makeText(this, "Camera permission needed for Face Cam", Toast.LENGTH_SHORT).show()
+                }
+                pendingOutputFile?.let { outFile ->
+                    startRecorderService(outFile)
+                }
+            }
+
+            fun requestPermissionsAndStartRecorder(outFile: File) {
+                pendingOutputFile = outFile
+                val needed = buildList {
+                    if (faceCam.visible && ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                        add(Manifest.permission.CAMERA)
+                    }
+                    if (preferences.micEnabled && ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                        add(Manifest.permission.RECORD_AUDIO)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        add(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+                if (needed.isEmpty()) {
+                    startRecorderService(outFile)
+                } else {
+                    runtimePermissionsLauncher.launch(needed.toTypedArray())
                 }
             }
 
@@ -169,72 +225,6 @@ class MainActivity : ComponentActivity() {
                         syncSlidesFromQueue()
                         persistCurrentProject()
                     }
-                }
-            }
-
-            var pendingOutputFile by remember { mutableStateOf<File?>(null) }
-
-            val projectionLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.StartActivityForResult()
-            ) { result ->
-                val outFile = pendingOutputFile
-                if (result.resultCode == Activity.RESULT_OK && result.data != null && outFile != null) {
-                    val (w, h) = preferences.resolveDimensions()
-                    val hasMicPerm = ContextCompat.checkSelfPermission(
-                        this,
-                        Manifest.permission.RECORD_AUDIO
-                    ) == PackageManager.PERMISSION_GRANTED
-                    val serviceIntent = Intent(this, ScreenCaptureService::class.java).apply {
-                        action = ScreenCaptureService.ACTION_START
-                        putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, result.resultCode)
-                        putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, result.data)
-                        putExtra(ScreenCaptureService.EXTRA_WIDTH, w)
-                        putExtra(ScreenCaptureService.EXTRA_HEIGHT, h)
-                        putExtra(ScreenCaptureService.EXTRA_FPS, preferences.fps)
-                        putExtra(ScreenCaptureService.EXTRA_BITRATE, preferences.videoBitrateMbps)
-                        putExtra(ScreenCaptureService.EXTRA_HEVC, preferences.useHevcIfAvailable)
-                        putExtra(ScreenCaptureService.EXTRA_RECORD_MIC, preferences.micEnabled && hasMicPerm)
-                        putExtra(ScreenCaptureService.EXTRA_OUTPUT_PATH, outFile.absolutePath)
-                    }
-                    ContextCompat.startForegroundService(this, serviceIntent)
-                } else {
-                    recordingEngine.stopRecording {}
-                    Toast.makeText(this, "Screen recording permission cancelled", Toast.LENGTH_SHORT).show()
-                }
-            }
-
-            val runtimePermissionsLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.RequestMultiplePermissions()
-            ) { grants ->
-                val cameraGranted = grants[Manifest.permission.CAMERA] == true ||
-                    ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-                if (!cameraGranted) {
-                    Toast.makeText(this, "Camera permission needed for Face Cam", Toast.LENGTH_SHORT).show()
-                }
-                val pm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                projectionLauncher.launch(pm.createScreenCaptureIntent())
-            }
-
-            fun requestPermissionsAndLaunchProjection(outFile: File) {
-                pendingOutputFile = outFile
-                val needed = buildList {
-                    if (faceCam.visible && ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                        add(Manifest.permission.CAMERA)
-                    }
-                    if (preferences.micEnabled && ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                        add(Manifest.permission.RECORD_AUDIO)
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                        ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                    ) {
-                        add(Manifest.permission.POST_NOTIFICATIONS)
-                    }
-                }
-                if (needed.isEmpty()) {
-                    val pm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                    projectionLauncher.launch(pm.createScreenCaptureIntent())
-                } else {
-                    runtimePermissionsLauncher.launch(needed.toTypedArray())
                 }
             }
 
@@ -308,6 +298,26 @@ class MainActivity : ComponentActivity() {
                             onUpdatePreferences = { updater ->
                                 scope.launch { settingsStore.updatePreferences(updater) }
                             },
+                            micMuted = micMuted,
+                            onToggleMicMute = {
+                                val nextMuted = !micMuted
+                                micMuted = nextMuted
+                                if (!nextMuted && !preferences.micEnabled) {
+                                    scope.launch {
+                                        settingsStore.updatePreferences { p -> p.copy(micEnabled = true) }
+                                    }
+                                }
+                                val micIntent = Intent(this, ScreenCaptureService::class.java).apply {
+                                    action = ScreenCaptureService.ACTION_SET_MIC_MUTED
+                                    putExtra(ScreenCaptureService.EXTRA_MIC_MUTED, nextMuted)
+                                }
+                                startService(micIntent)
+                                Toast.makeText(
+                                    this,
+                                    if (nextMuted) "Mic muted" else "Mic unmuted",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
                             slides = slidesState,
                             currentSlideIndex = currentSlideIndex,
                             currentSlideBitmap = currentSlideBitmap,
@@ -335,7 +345,7 @@ class MainActivity : ComponentActivity() {
                                     startService(resumeIntent)
                                 } else {
                                     recordingEngine.startRecordingWithCountdown(preferences.countdownSeconds) { outFile ->
-                                        requestPermissionsAndLaunchProjection(outFile)
+                                        requestPermissionsAndStartRecorder(outFile)
                                     }
                                 }
                             },
@@ -368,13 +378,13 @@ class MainActivity : ComponentActivity() {
                                                 Toast.makeText(
                                                     this@MainActivity,
                                                     "Saved to Gallery. Tap Share to send video.",
-                                                    Toast.LENGTH_LONG
+                                                Toast.LENGTH_LONG
                                                 ).show()
                                                 shareVideoFile(file.absolutePath)
                                             } else {
                                                 Toast.makeText(
                                                     this@MainActivity,
-                                                    "Recording had no frames. Allow screen share and record a few seconds.",
+                                                    "No playable video frames captured. Try recording a few seconds.",
                                                     Toast.LENGTH_LONG
                                                 ).show()
                                             }
