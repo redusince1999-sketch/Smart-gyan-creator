@@ -25,7 +25,6 @@ class ScreenCaptureService : Service() {
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var compositor: VideoCompositor? = null
-    private var lastOutputPath: String? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -39,17 +38,16 @@ class ScreenCaptureService : Service() {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(EXTRA_RESULT_DATA)
                 }
-                val width = ensureEven(intent.getIntExtra(EXTRA_WIDTH, 1080))
-                val height = ensureEven(intent.getIntExtra(EXTRA_HEIGHT, 1920))
+                val width = ensureEven(intent.getIntExtra(EXTRA_WIDTH, 720))
+                val height = ensureEven(intent.getIntExtra(EXTRA_HEIGHT, 1280))
                 val fps = intent.getIntExtra(EXTRA_FPS, 30)
-                val bitrate = intent.getIntExtra(EXTRA_BITRATE, 8)
+                val bitrate = intent.getIntExtra(EXTRA_BITRATE, 6)
                 val useHevc = intent.getBooleanExtra(EXTRA_HEVC, false)
-                val recordMic = intent.getBooleanExtra(EXTRA_RECORD_MIC, true)
+                val recordMic = intent.getBooleanExtra(EXTRA_RECORD_MIC, false)
                 val outPath = intent.getStringExtra(EXTRA_OUTPUT_PATH)
 
                 startForegroundWithType()
                 if (resultCode == Activity.RESULT_OK && dataIntent != null && outPath != null) {
-                    lastOutputPath = outPath
                     beginProjection(resultCode, dataIntent, width, height, fps, bitrate, useHevc, recordMic, File(outPath))
                 }
             }
@@ -67,7 +65,7 @@ class ScreenCaptureService : Service() {
     }
 
     private fun ensureEven(value: Int): Int {
-        val v = value.coerceAtLeast(320)
+        val v = value.coerceIn(320, 1920)
         return if (v % 2 == 0) v else v - 1
     }
 
