@@ -44,13 +44,16 @@ class VideoCompositor(
         return runCatching {
             outputFile.parentFile?.mkdirs()
 
-            val mime = selectVideoMimeType()
-            val vFormat = MediaFormat.createVideoFormat(mime, width, height).apply {
+            val evenW = if (width % 2 == 0) width.coerceAtLeast(320) else (width - 1).coerceAtLeast(320)
+            val evenH = if (height % 2 == 0) height.coerceAtLeast(320) else (height - 1).coerceAtLeast(320)
+
+            val mime = MediaFormat.MIMETYPE_VIDEO_AVC
+            val vFormat = MediaFormat.createVideoFormat(mime, evenW, evenH).apply {
                 setInteger(
                     MediaFormat.KEY_COLOR_FORMAT,
                     MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
                 )
-                setInteger(MediaFormat.KEY_BIT_RATE, bitrateMbps.coerceAtLeast(2) * 1_000_000)
+                setInteger(MediaFormat.KEY_BIT_RATE, bitrateMbps.coerceAtLeast(3) * 1_000_000)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps.coerceIn(15, 60))
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
@@ -90,13 +93,6 @@ class VideoCompositor(
 
     fun setPaused(paused: Boolean) {
         isPaused.set(paused)
-    }
-
-    private fun selectVideoMimeType(): String {
-        if (preferHevc && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            return MediaFormat.MIMETYPE_VIDEO_HEVC
-        }
-        return MediaFormat.MIMETYPE_VIDEO_AVC
     }
 
     private fun setupAudioPipeline() {
@@ -150,7 +146,7 @@ class VideoCompositor(
                             val inBuf = aCodec.getInputBuffer(inIdx)
                             inBuf?.clear()
                             inBuf?.put(pcmBuffer, 0, read)
-                            val ptsUs = (System.nanoTime() - startNs) / 1000L
+                            val ptsUs = ((System.nanoTime() - startNs) / 1000L).coerceAtLeast(0L)
                             aCodec.queueInputBuffer(inIdx, 0, read, ptsUs, 0)
                         }
                     }
@@ -190,7 +186,7 @@ class VideoCompositor(
                     if (buf != null && info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
                         synchronized(muxerLock) {
                             val m = muxer
-                            if (m != null && muxerStarted && audioTrackIndex >= 0) {
+                            if (m != null && muxerStarted && audioTrackIndex >= 0 && info.presentationTimeUs >= 0L) {
                                 buf.position(info.offset)
                                 buf.limit(info.offset + info.size)
                                 m.writeSampleData(audioTrackIndex, buf, info)
@@ -243,7 +239,7 @@ class VideoCompositor(
                     if (buf != null && info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
                         synchronized(muxerLock) {
                             val m = muxer
-                            if (m != null && muxerStarted && videoTrackIndex >= 0) {
+                            if (m != null && muxerStarted && videoTrackIndex >= 0 && info.presentationTimeUs >= 0L) {
                                 buf.position(info.offset)
                                 buf.limit(info.offset + info.size)
                                 m.writeSampleData(videoTrackIndex, buf, info)
@@ -301,7 +297,7 @@ class VideoCompositor(
             muxerStarted = false
         }
 
-        return if (outputFile.exists() && outputFile.length() > 0L) outputFile else null
+        return if (outputFile.exists() && outputFile.length() > 1024L) outputFile else null
     }
 
     fun release() {
