@@ -39,20 +39,11 @@ jobs:
 
       - name: 5. Build Debug APK
         run: |
-          set -o pipefail
-          GRADLE_CMD="gradle"
-          if [ -x "./gradlew" ]; then
+          if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
-            GRADLE_CMD="./gradlew"
-          fi
-          "$GRADLE_CMD" :app:assembleDebug --console=plain --stacktrace > build.log 2>&1
-          EXIT_CODE=$?
-          if [ "$EXIT_CODE" -ne 0 ]; then
-            echo "=== EXACT FAILURE LINES ==="
-            grep -E "FAILURE:|What went wrong:|Execution failed|Caused by:|e: file:|error:" build.log | head -n 60 || true
-            echo "=== LAST 35 LOG LINES ==="
-            tail -n 35 build.log || true
-            exit "$EXIT_CODE"
+            ./gradlew :app:assembleDebug --stacktrace
+          else
+            gradle :app:assembleDebug --stacktrace
           fi
 
       - name: 6. Stage APK
@@ -74,3 +65,4 @@ jobs:
           tag_name: v1.0.${{ github.run_number }}
           name: Smart Creator Studio v1.0.${{ github.run_number }}
           files: SmartCreatorStudio.apk
+    
