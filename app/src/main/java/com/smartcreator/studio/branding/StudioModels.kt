@@ -32,7 +32,11 @@ data class BrandingConfig(
     val footerTextColorHex: Long = 0xFFFFFFFF,
     val footerFontSizeSp: Float = 15f,
     val showFooter: Boolean = true
-)
+) {
+    fun footerColor(): Color = Color(footerTextColorHex)
+    fun footerBgColor(): Color = Color(footerBgColorHex)
+    fun headerBgColor(): Color = Color(0xFF141821).copy(alpha = 0.95f)
+}
 
 data class FaceCamConfig(
     val visible: Boolean = true,
@@ -64,8 +68,4 @@ data class StudioPreferences(
             AspectRatioPreset.SQUARE_1_1 -> 1080 to 1080
         }
     }
-
-    fun footerColor(): Color = Color(footerTextColorHex)
-    fun footerBgColor(): Color = Color(footerBgColorHex)
-    fun headerBgColor(): Color = Color(0xFF141821).copy(alpha = 0.95f)
 }
