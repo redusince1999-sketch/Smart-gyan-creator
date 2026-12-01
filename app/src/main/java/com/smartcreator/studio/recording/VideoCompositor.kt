@@ -1,5 +1,8 @@
 package com.smartcreator.studio.recording
 
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.graphics.Paint
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaCodec
@@ -7,7 +10,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.MediaRecorder
-import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import java.io.File
@@ -27,6 +30,7 @@ class VideoCompositor(
     private var audioRecord: AudioRecord? = null
     private var audioThread: Thread? = null
     private var drainThread: Thread? = null
+    private var heartbeatThread: Thread? = null
 
     private var muxer: MediaMuxer? = null
     private var videoTrackIndex: Int = -1
@@ -34,18 +38,20 @@ class VideoCompositor(
     private var videoTrackAdded = false
     private var audioTrackAdded = false
     private var muxerStarted = false
+    private var hasWrittenVideoSample = false
 
     private var inputSurface: Surface? = null
     private val isRunning = AtomicBoolean(false)
     private val isPaused = AtomicBoolean(false)
     private val muxerLock = Any()
+    private var startElapsedMs: Long = 0L
 
     fun start(): Surface? {
         return runCatching {
             outputFile.parentFile?.mkdirs()
 
-            val evenW = if (width % 2 == 0) width.coerceAtLeast(320) else (width - 1).coerceAtLeast(320)
-            val evenH = if (height % 2 == 0) height.coerceAtLeast(320) else (height - 1).coerceAtLeast(320)
+            val evenW = if (width % 2 == 0) width.coerceIn(320, 1920) else (width - 1).coerceIn(320, 1920)
+            val evenH = if (height % 2 == 0) height.coerceIn(320, 1920) else (height - 1).coerceIn(320, 1920)
 
             val mime = MediaFormat.MIMETYPE_VIDEO_AVC
             val vFormat = MediaFormat.createVideoFormat(mime, evenW, evenH).apply {
@@ -53,7 +59,7 @@ class VideoCompositor(
                     MediaFormat.KEY_COLOR_FORMAT,
                     MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
                 )
-                setInteger(MediaFormat.KEY_BIT_RATE, bitrateMbps.coerceAtLeast(3) * 1_000_000)
+                setInteger(MediaFormat.KEY_BIT_RATE, bitrateMbps.coerceIn(2, 24) * 1_000_000)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps.coerceIn(15, 60))
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
@@ -73,6 +79,8 @@ class VideoCompositor(
             videoTrackAdded = false
             audioTrackAdded = false
             muxerStarted = false
+            hasWrittenVideoSample = false
+            startElapsedMs = SystemClock.elapsedRealtime()
             isPaused.set(false)
             isRunning.set(true)
 
@@ -83,6 +91,7 @@ class VideoCompositor(
             }
 
             startVideoDrainThread()
+            startKeepAliveFrameLoop(surface)
             surface
         }.getOrElse {
             Log.e("VideoCompositor", "Failed to start MP4 pipeline", it)
@@ -93,6 +102,37 @@ class VideoCompositor(
 
     fun setPaused(paused: Boolean) {
         isPaused.set(paused)
+    }
+
+    private fun startKeepAliveFrameLoop(surface: Surface) {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.argb(40, 79, 142, 247)
+            textSize = 28f
+        }
+        val frameMs = (1000L / fps.coerceIn(15, 30)).coerceAtLeast(33L)
+        heartbeatThread = Thread({
+            while (isRunning.get()) {
+                if (!isPaused.get() && surface.isValid) {
+                    runCatching {
+                        val canvas: Canvas? = surface.lockCanvas(null)
+                        if (canvas != null) {
+                            try {
+                                val sec = ((SystemClock.elapsedRealtime() - startElapsedMs) / 1000L)
+                                canvas.drawColor(AndroidColor.argb(12, 10, 12, 16))
+                                canvas.drawText("SCS ${sec}s", 24f, 44f, paint)
+                            } finally {
+                                surface.unlockCanvasAndPost(canvas)
+                            }
+                        }
+                    }
+                }
+                try {
+                    Thread.sleep(frameMs)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }, "StudioFrameKeepAliveThread").apply { start() }
     }
 
     private fun setupAudioPipeline() {
@@ -186,7 +226,7 @@ class VideoCompositor(
                     if (buf != null && info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
                         synchronized(muxerLock) {
                             val m = muxer
-                            if (m != null && muxerStarted && audioTrackIndex >= 0 && info.presentationTimeUs >= 0L) {
+                            if (m != null && muxerStarted && hasWrittenVideoSample && audioTrackIndex >= 0 && info.presentationTimeUs >= 0L) {
                                 buf.position(info.offset)
                                 buf.limit(info.offset + info.size)
                                 m.writeSampleData(audioTrackIndex, buf, info)
@@ -243,6 +283,7 @@ class VideoCompositor(
                                 buf.position(info.offset)
                                 buf.limit(info.offset + info.size)
                                 m.writeSampleData(videoTrackIndex, buf, info)
+                                hasWrittenVideoSample = true
                             }
                         }
                     }
@@ -262,8 +303,9 @@ class VideoCompositor(
 
     fun finishAndRelease(): File? {
         isRunning.set(false)
+        runCatching { heartbeatThread?.join(1500L) }
         runCatching { audioThread?.join(1500L) }
-        runCatching { drainThread?.join(2000L) }
+        runCatching { drainThread?.join(2500L) }
 
         runCatching {
             audioRecord?.stop()
@@ -288,7 +330,7 @@ class VideoCompositor(
 
         synchronized(muxerLock) {
             runCatching {
-                if (muxerStarted) {
+                if (muxerStarted && hasWrittenVideoSample) {
                     muxer?.stop()
                 }
                 muxer?.release()
@@ -297,7 +339,7 @@ class VideoCompositor(
             muxerStarted = false
         }
 
-        return if (outputFile.exists() && outputFile.length() > 1024L) outputFile else null
+        return if (outputFile.exists() && outputFile.length() > 1024L && hasWrittenVideoSample) outputFile else null
     }
 
     fun release() {
