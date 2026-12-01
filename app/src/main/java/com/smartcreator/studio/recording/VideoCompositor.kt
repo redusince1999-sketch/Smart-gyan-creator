@@ -1,8 +1,5 @@
 package com.smartcreator.studio.recording
 
-import android.graphics.Canvas
-import android.graphics.Color as AndroidColor
-import android.graphics.Paint
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaCodec
@@ -10,6 +7,12 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.MediaRecorder
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLSurface
+import android.opengl.GLES20
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
@@ -28,9 +31,10 @@ class VideoCompositor(
     private var videoEncoder: MediaCodec? = null
     private var audioEncoder: MediaCodec? = null
     private var audioRecord: AudioRecord? = null
-    private var audioThread: Thread? = null
+
+    private var renderThread: Thread? = null
     private var drainThread: Thread? = null
-    private var heartbeatThread: Thread? = null
+    private var audioThread: Thread? = null
 
     private var muxer: MediaMuxer? = null
     private var videoTrackIndex: Int = -1
@@ -40,13 +44,17 @@ class VideoCompositor(
     private var muxerStarted = false
     private var hasWrittenVideoSample = false
 
+    private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+    private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
+    private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var inputSurface: Surface? = null
+
     private val isRunning = AtomicBoolean(false)
     private val isPaused = AtomicBoolean(false)
+    private val isMicMuted = AtomicBoolean(false)
     private val muxerLock = Any()
-    private var startElapsedMs: Long = 0L
 
-    fun start(): Surface? {
+    fun start(): Boolean {
         return runCatching {
             outputFile.parentFile?.mkdirs()
 
@@ -66,13 +74,13 @@ class VideoCompositor(
 
             val vCodec = MediaCodec.createEncoderByType(mime)
             vCodec.configure(vFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            val surface = vCodec.createInputSurface()
+            val codecSurface = vCodec.createInputSurface()
             vCodec.start()
 
             val mediaMuxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
 
             videoEncoder = vCodec
-            inputSurface = surface
+            inputSurface = codecSurface
             muxer = mediaMuxer
             videoTrackIndex = -1
             audioTrackIndex = -1
@@ -80,7 +88,6 @@ class VideoCompositor(
             audioTrackAdded = false
             muxerStarted = false
             hasWrittenVideoSample = false
-            startElapsedMs = SystemClock.elapsedRealtime()
             isPaused.set(false)
             isRunning.set(true)
 
@@ -91,12 +98,12 @@ class VideoCompositor(
             }
 
             startVideoDrainThread()
-            startKeepAliveFrameLoop(surface)
-            surface
+            startEglRenderLoop(codecSurface, evenW, evenH)
+            true
         }.getOrElse {
             Log.e("VideoCompositor", "Failed to start MP4 pipeline", it)
             release()
-            null
+            false
         }
     }
 
@@ -104,35 +111,123 @@ class VideoCompositor(
         isPaused.set(paused)
     }
 
-    private fun startKeepAliveFrameLoop(surface: Surface) {
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = AndroidColor.argb(40, 79, 142, 247)
-            textSize = 28f
+    fun setMicMuted(muted: Boolean) {
+        isMicMuted.set(muted)
+    }
+
+    private fun initEgl(surface: Surface): Boolean {
+        val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        if (display == EGL14.EGL_NO_DISPLAY) return false
+        val version = IntArray(2)
+        if (!EGL14.eglInitialize(display, version, 0, version, 1)) return false
+
+        val attribList = intArrayOf(
+            EGL14.EGL_RED_SIZE, 8,
+            EGL14.EGL_GREEN_SIZE, 8,
+            EGL14.EGL_BLUE_SIZE, 8,
+            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
+            EGL14.EGL_NONE
+        )
+        val configs = arrayOfNulls<EGLConfig>(1)
+        val numConfigs = IntArray(1)
+        if (!EGL14.eglChooseConfig(display, attribList, 0, configs, 0, 1, numConfigs, 0) || numConfigs[0] <= 0) {
+            EGL14.eglTerminate(display)
+            return false
         }
-        val frameMs = (1000L / fps.coerceIn(15, 30)).coerceAtLeast(33L)
-        heartbeatThread = Thread({
-            while (isRunning.get()) {
-                if (!isPaused.get() && surface.isValid) {
-                    runCatching {
-                        val canvas: Canvas? = surface.lockCanvas(null)
-                        if (canvas != null) {
-                            try {
-                                val sec = ((SystemClock.elapsedRealtime() - startElapsedMs) / 1000L)
-                                canvas.drawColor(AndroidColor.argb(12, 10, 12, 16))
-                                canvas.drawText("SCS ${sec}s", 24f, 44f, paint)
-                            } finally {
-                                surface.unlockCanvasAndPost(canvas)
-                            }
-                        }
-                    }
+        val config = configs[0] ?: return false
+
+        val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
+        val context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
+        if (context == EGL14.EGL_NO_CONTEXT) {
+            EGL14.eglTerminate(display)
+            return false
+        }
+
+        val winAttribs = intArrayOf(EGL14.EGL_NONE)
+        val eglSurf = EGL14.eglCreateWindowSurface(display, config, surface, winAttribs, 0)
+        if (eglSurf == EGL14.EGL_NO_SURFACE) {
+            EGL14.eglDestroyContext(display, context)
+            EGL14.eglTerminate(display)
+            return false
+        }
+
+        if (!EGL14.eglMakeCurrent(display, eglSurf, eglSurf, context)) {
+            EGL14.eglDestroySurface(display, eglSurf)
+            EGL14.eglDestroyContext(display, context)
+            EGL14.eglTerminate(display)
+            return false
+        }
+
+        eglDisplay = display
+        eglContext = context
+        eglSurface = eglSurf
+        return true
+    }
+
+    private fun releaseEgl() {
+        runCatching {
+            if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+                EGL14.eglMakeCurrent(
+                    eglDisplay,
+                    EGL14.EGL_NO_SURFACE,
+                    EGL14.EGL_NO_SURFACE,
+                    EGL14.EGL_NO_CONTEXT
+                )
+                if (eglSurface != EGL14.EGL_NO_SURFACE) {
+                    EGL14.eglDestroySurface(eglDisplay, eglSurface)
                 }
+                if (eglContext != EGL14.EGL_NO_CONTEXT) {
+                    EGL14.eglDestroyContext(eglDisplay, eglContext)
+                }
+                EGL14.eglTerminate(eglDisplay)
+            }
+        }
+        eglDisplay = EGL14.EGL_NO_DISPLAY
+        eglContext = EGL14.EGL_NO_CONTEXT
+        eglSurface = EGL14.EGL_NO_SURFACE
+    }
+
+    private fun startEglRenderLoop(surface: Surface, w: Int, h: Int) {
+        val frameIntervalMs = (1000L / fps.coerceIn(15, 30)).coerceAtLeast(33L)
+        renderThread = Thread({
+            if (!initEgl(surface)) {
+                Log.e("VideoCompositor", "EGL init failed")
+                return@Thread
+            }
+            GLES20.glViewport(0, 0, w, h)
+            val startMs = SystemClock.elapsedRealtime()
+            var pausedAccumMs = 0L
+            var lastPauseStartMs = 0L
+
+            while (isRunning.get()) {
+                if (isPaused.get()) {
+                    if (lastPauseStartMs == 0L) lastPauseStartMs = SystemClock.elapsedRealtime()
+                    try {
+                        Thread.sleep(25L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                    continue
+                } else if (lastPauseStartMs != 0L) {
+                    pausedAccumMs += (SystemClock.elapsedRealtime() - lastPauseStartMs).coerceAtLeast(0L)
+                    lastPauseStartMs = 0L
+                }
+
+                val activeMs = (SystemClock.elapsedRealtime() - startMs - pausedAccumMs).coerceAtLeast(0L)
+                val pulse = 0.08f + 0.05f * kotlin.math.sin(activeMs / 450.0).toFloat()
+                GLES20.glClearColor(0.05f + pulse, 0.07f + pulse * 0.6f, 0.11f, 1.0f)
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+
                 try {
-                    Thread.sleep(frameMs)
+                    Thread.sleep(frameIntervalMs)
                 } catch (_: InterruptedException) {
                     break
                 }
             }
-        }, "StudioFrameKeepAliveThread").apply { start() }
+            releaseEgl()
+        }, "StudioEglRenderThread").apply { start() }
     }
 
     private fun setupAudioPipeline() {
@@ -175,6 +270,7 @@ class VideoCompositor(
 
             audioThread = Thread({
                 val pcmBuffer = ByteArray(minBuf)
+                val silentBuffer = ByteArray(minBuf)
                 val info = MediaCodec.BufferInfo()
                 val startNs = System.nanoTime()
 
@@ -185,7 +281,11 @@ class VideoCompositor(
                         if (inIdx >= 0) {
                             val inBuf = aCodec.getInputBuffer(inIdx)
                             inBuf?.clear()
-                            inBuf?.put(pcmBuffer, 0, read)
+                            if (isMicMuted.get()) {
+                                inBuf?.put(silentBuffer, 0, read)
+                            } else {
+                                inBuf?.put(pcmBuffer, 0, read)
+                            }
                             val ptsUs = ((System.nanoTime() - startNs) / 1000L).coerceAtLeast(0L)
                             aCodec.queueInputBuffer(inIdx, 0, read, ptsUs, 0)
                         }
@@ -303,7 +403,7 @@ class VideoCompositor(
 
     fun finishAndRelease(): File? {
         isRunning.set(false)
-        runCatching { heartbeatThread?.join(1500L) }
+        runCatching { renderThread?.join(1500L) }
         runCatching { audioThread?.join(1500L) }
         runCatching { drainThread?.join(2500L) }
 
