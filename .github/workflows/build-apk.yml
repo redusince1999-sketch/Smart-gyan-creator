@@ -28,9 +28,9 @@ jobs:
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "sdk.dir=$SDK_DIR" > local.properties
           mkdir -p "$HOME/.android"
           touch "$HOME/.android/repositories.cfg"
-          ls -la "$SDK_DIR"
 
       - name: 4. Setup Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
@@ -38,7 +38,15 @@ jobs:
           gradle-version: "8.9"
 
       - name: 5. Build Debug APK
-        run: gradle :app:assembleDebug --stacktrace
+        run: |
+          set -o pipefail
+          gradle :app:assembleDebug --stacktrace | tee build.log
+          EXIT_CODE=${PIPESTATUS[0]}
+          if [ "$EXIT_CODE" -ne 0 ]; then
+            echo "=== ROOT ERRORS ==="
+            grep -E "FAILURE:|What went wrong:|Caused by:|e: " build.log | head -n 40 || true
+            exit "$EXIT_CODE"
+          fi
 
       - name: 6. Stage APK
         run: |
