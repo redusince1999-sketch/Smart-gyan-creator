@@ -37,8 +37,8 @@ class ImageQueueManager(
         val file = File(filePath)
         if (!file.exists()) return emptyList()
         if (file.extension.equals("pdf", ignoreCase = true)) {
-            val pages = getPdfPageCount(file).coerceAtLeast(1)
-            return (0 until pages).map { pIdx ->
+            val pages: Int = getPdfPageCount(file).coerceAtLeast(1)
+            return (0 until pages).map { pIdx: Int ->
                 SlideItem(
                     id = "${baseIdPrefix}_p$pIdx",
                     filePath = filePath,
@@ -58,13 +58,17 @@ class ImageQueueManager(
     }
 
     private fun getPdfPageCount(pdfFile: File): Int {
-        return runCatching {
-            ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)?.use { pfd ->
-                PdfRenderer(pfd).use { renderer ->
-                    renderer.pageCount
+        return try {
+            val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY) ?: return 1
+            pfd.use { descriptor ->
+                PdfRenderer(descriptor).use { renderer ->
+                    val count: Int = renderer.pageCount
+                    if (count > 0) count else 1
                 }
             }
-        }.getOrDefault(1)
+        } catch (_: Throwable) {
+            1
+        }
     }
 
     fun addSlides(newItems: List<SlideItem>) {
