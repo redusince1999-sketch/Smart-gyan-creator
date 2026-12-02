@@ -70,9 +70,9 @@ fun SettingsScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(
                                 AspectRatioPreset.HD_720P,
-                                AspectRatioPreset.PORTRAIT_9_16,
-                                AspectRatioPreset.QHD_1440P
-                            ).forEach { preset ->
+                                AspectRatioPreset.FHD_1080P,
+                                AspectRatioPreset.PORTRAIT_9_16
+                            ).forEach { preset: AspectRatioPreset ->
                                 FilterChip(
                                     selected = preferences.aspectPreset == preset,
                                     onClick = { onUpdatePreferences { p -> p.copy(aspectPreset = preset) } },
@@ -81,7 +81,11 @@ fun SettingsScreen(
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(AspectRatioPreset.LANDSCAPE_16_9, AspectRatioPreset.SQUARE_1_1).forEach { preset ->
+                            listOf(
+                                AspectRatioPreset.QHD_1440P,
+                                AspectRatioPreset.LANDSCAPE_16_9,
+                                AspectRatioPreset.SQUARE_1_1
+                            ).forEach { preset: AspectRatioPreset ->
                                 FilterChip(
                                     selected = preferences.aspectPreset == preset,
                                     onClick = { onUpdatePreferences { p -> p.copy(aspectPreset = preset) } },
@@ -104,7 +108,7 @@ fun SettingsScreen(
                     ) {
                         Text("Frame Rate & Bitrate", fontWeight = FontWeight.Bold)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(30, 60).forEach { targetFps ->
+                            listOf(30, 60).forEach { targetFps: Int ->
                                 FilterChip(
                                     selected = preferences.fps == targetFps,
                                     onClick = { onUpdatePreferences { p -> p.copy(fps = targetFps) } },
@@ -115,7 +119,7 @@ fun SettingsScreen(
                         Text("Bitrate: ${preferences.videoBitrateMbps} Mbps")
                         Slider(
                             value = preferences.videoBitrateMbps.toFloat(),
-                            onValueChange = { v ->
+                            onValueChange = { v: Float ->
                                 onUpdatePreferences { p -> p.copy(videoBitrateMbps = v.toInt().coerceIn(3, 24)) }
                             },
                             valueRange = 3f..24f
@@ -141,7 +145,7 @@ fun SettingsScreen(
                             Text("Microphone Audio")
                             Switch(
                                 checked = preferences.micEnabled,
-                                onCheckedChange = { checked ->
+                                onCheckedChange = { checked: Boolean ->
                                     onUpdatePreferences { p -> p.copy(micEnabled = checked) }
                                 }
                             )
@@ -154,7 +158,7 @@ fun SettingsScreen(
                             Text("Dark Theme")
                             Switch(
                                 checked = preferences.darkTheme,
-                                onCheckedChange = { checked ->
+                                onCheckedChange = { checked: Boolean ->
                                     onUpdatePreferences { p -> p.copy(darkTheme = checked) }
                                 }
                             )
