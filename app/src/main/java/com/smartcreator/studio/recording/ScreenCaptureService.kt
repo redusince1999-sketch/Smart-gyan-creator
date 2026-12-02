@@ -18,39 +18,47 @@ import java.io.File
 class ScreenCaptureService : Service() {
 
     private var compositor: VideoCompositor? = null
+    private var isForegroundStarted = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_START -> {
-                val width = ensureEven(intent.getIntExtra(EXTRA_WIDTH, 720))
-                val height = ensureEven(intent.getIntExtra(EXTRA_HEIGHT, 1280))
-                val fps = intent.getIntExtra(EXTRA_FPS, 30)
-                val bitrate = intent.getIntExtra(EXTRA_BITRATE, 6)
-                val useHevc = intent.getBooleanExtra(EXTRA_HEVC, false)
-                val recordMic = intent.getBooleanExtra(EXTRA_RECORD_MIC, false)
-                val micMuted = intent.getBooleanExtra(EXTRA_MIC_MUTED, false)
-                val outPath = intent.getStringExtra(EXTRA_OUTPUT_PATH)
+        try {
+            when (intent?.action) {
+                ACTION_START -> {
+                    val width = ensureEven(intent.getIntExtra(EXTRA_WIDTH, 720))
+                    val height = ensureEven(intent.getIntExtra(EXTRA_HEIGHT, 1280))
+                    val fps = intent.getIntExtra(EXTRA_FPS, 30)
+                    val bitrate = intent.getIntExtra(EXTRA_BITRATE, 6)
+                    val useHevc = intent.getBooleanExtra(EXTRA_HEVC, false)
+                    val recordMic = intent.getBooleanExtra(EXTRA_RECORD_MIC, false)
+                    val micMuted = intent.getBooleanExtra(EXTRA_MIC_MUTED, false)
+                    val outPath = intent.getStringExtra(EXTRA_OUTPUT_PATH)
 
-                startForegroundWithType()
-                if (outPath != null) {
-                    beginSession(width, height, fps, bitrate, useHevc, recordMic, micMuted, File(outPath))
+                    startForegroundSafe(includeMicType = recordMic)
+                    if (!outPath.isNullOrBlank()) {
+                        beginSession(width, height, fps, bitrate, useHevc, recordMic, micMuted, File(outPath))
+                    }
+                }
+
+                ACTION_PAUSE -> compositor?.setPaused(true)
+                ACTION_RESUME -> compositor?.setPaused(false)
+                ACTION_SET_MIC_MUTED -> {
+                    val muted = intent.getBooleanExtra(EXTRA_MIC_MUTED, false)
+                    compositor?.setMicMuted(muted)
+                }
+
+                ACTION_STOP -> {
+                    stopSession()
+                    if (isForegroundStarted) {
+                        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                        isForegroundStarted = false
+                    }
+                    stopSelf()
                 }
             }
-
-            ACTION_PAUSE -> compositor?.setPaused(true)
-            ACTION_RESUME -> compositor?.setPaused(false)
-            ACTION_SET_MIC_MUTED -> {
-                val muted = intent.getBooleanExtra(EXTRA_MIC_MUTED, false)
-                compositor?.setMicMuted(muted)
-            }
-
-            ACTION_STOP -> {
-                stopSession()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
+        } catch (t: Throwable) {
+            Log.e("ScreenCaptureService", "Error in onStartCommand", t)
         }
         return START_NOT_STICKY
     }
@@ -60,7 +68,7 @@ class ScreenCaptureService : Service() {
         return if (v % 2 == 0) v else v - 1
     }
 
-    private fun startForegroundWithType() {
+    private fun startForegroundSafe(includeMicType: Boolean) {
         val channelId = "smart_creator_recording_channel"
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -87,15 +95,24 @@ class ScreenCaptureService : Service() {
             .setOngoing(true)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val fgType = if (includeMicType) {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+                } else {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                }
+                startForeground(NOTIFICATION_ID, notification, fgType)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            isForegroundStarted = true
+        }.onFailure {
+            Log.w("ScreenCaptureService", "Foreground type fallback", it)
+            runCatching {
+                startForeground(NOTIFICATION_ID, notification)
+                isForegroundStarted = true
+            }
         }
     }
 
