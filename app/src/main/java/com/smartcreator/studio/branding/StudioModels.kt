@@ -8,13 +8,11 @@ enum class CameraShape(val label: String) {
     RECTANGLE("Rectangle")
 }
 
-enum class AspectRatioPreset(val label: String, val width: Int, val height: Int) {
-    HD_720P("720p", 720, 1280),
-    FHD_1080P("1080p", 1080, 1920),
-    PORTRAIT_9_16("9:16 Reel", 1080, 1920),
-    QHD_1440P("1440p 9:16", 1440, 2560),
-    LANDSCAPE_16_9("16:9 Landscape", 1920, 1080),
-    SQUARE_1_1("1:1 Square", 1080, 1080)
+enum class AspectRatioPreset(val label: String, val width: Int, val height: Int, val isThinBar: Boolean = false) {
+    HD_720P("720p", 720, 1280, false),
+    FHD_1080P("1080p", 1080, 1920, false),
+    REEL_VERTICAL_9_16("9:16 Reel", 1080, 1920, false),
+    YT_LANDSCAPE_16_9("16:9 YouTube", 1920, 1080, true)
 }
 
 enum class DrawingTool(val label: String) {
@@ -59,7 +57,7 @@ data class FaceCamConfig(
 )
 
 data class StudioPreferences(
-    val aspectPreset: AspectRatioPreset = AspectRatioPreset.PORTRAIT_9_16,
+    val aspectPreset: AspectRatioPreset = AspectRatioPreset.REEL_VERTICAL_9_16,
     val fps: Int = 30,
     val videoBitrateMbps: Int = 8,
     val useHevcIfAvailable: Boolean = false,
@@ -68,13 +66,6 @@ data class StudioPreferences(
     val darkTheme: Boolean = true
 ) {
     fun resolveDimensions(): Pair<Int, Int> {
-        return when (aspectPreset) {
-            AspectRatioPreset.HD_720P -> 720 to 1280
-            AspectRatioPreset.FHD_1080P -> 1080 to 1920
-            AspectRatioPreset.PORTRAIT_9_16 -> 1080 to 1920
-            AspectRatioPreset.QHD_1440P -> 1440 to 2560
-            AspectRatioPreset.LANDSCAPE_16_9 -> 1920 to 1080
-            AspectRatioPreset.SQUARE_1_1 -> 1080 to 1080
-        }
+        return aspectPreset.width to aspectPreset.height
     }
 }
