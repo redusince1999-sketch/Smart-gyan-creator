@@ -11,7 +11,11 @@ enum class CameraShape(val label: String) {
 enum class AspectRatioPreset(val label: String, val width: Int, val height: Int, val isThinBar: Boolean = false) {
     HD_720P("720p", 720, 1280, false),
     FHD_1080P("1080p", 1080, 1920, false),
+    PORTRAIT_9_16("9:16 Portrait", 1080, 1920, false),
     REEL_VERTICAL_9_16("9:16 Reel", 1080, 1920, false),
+    QHD_1440P("1440p 9:16", 1440, 2560, false),
+    LANDSCAPE_16_9("16:9 Landscape", 1920, 1080, true),
+    SQUARE_1_1("1:1 Square", 1080, 1080, false),
     YT_LANDSCAPE_16_9("16:9 YouTube", 1920, 1080, true)
 }
 
