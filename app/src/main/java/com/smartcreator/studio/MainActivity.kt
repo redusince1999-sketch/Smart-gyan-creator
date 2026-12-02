@@ -108,23 +108,27 @@ class MainActivity : ComponentActivity() {
             }
 
             fun startRecorderService(outFile: File) {
-                val (w, h) = preferences.resolveDimensions()
-                val hasMicPerm = ContextCompat.checkSelfPermission(
-                    this,
-                    Manifest.permission.RECORD_AUDIO
-                ) == PackageManager.PERMISSION_GRANTED
-                val serviceIntent = Intent(this, ScreenCaptureService::class.java).apply {
-                    action = ScreenCaptureService.ACTION_START
-                    putExtra(ScreenCaptureService.EXTRA_WIDTH, w)
-                    putExtra(ScreenCaptureService.EXTRA_HEIGHT, h)
-                    putExtra(ScreenCaptureService.EXTRA_FPS, preferences.fps)
-                    putExtra(ScreenCaptureService.EXTRA_BITRATE, preferences.videoBitrateMbps)
-                    putExtra(ScreenCaptureService.EXTRA_HEVC, preferences.useHevcIfAvailable)
-                    putExtra(ScreenCaptureService.EXTRA_RECORD_MIC, preferences.micEnabled && hasMicPerm)
-                    putExtra(ScreenCaptureService.EXTRA_MIC_MUTED, micMuted)
-                    putExtra(ScreenCaptureService.EXTRA_OUTPUT_PATH, outFile.absolutePath)
+                runCatching {
+                    val (w, h) = preferences.resolveDimensions()
+                    val hasMicPerm = ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    val serviceIntent = Intent(this, ScreenCaptureService::class.java).apply {
+                        action = ScreenCaptureService.ACTION_START
+                        putExtra(ScreenCaptureService.EXTRA_WIDTH, w)
+                        putExtra(ScreenCaptureService.EXTRA_HEIGHT, h)
+                        putExtra(ScreenCaptureService.EXTRA_FPS, preferences.fps)
+                        putExtra(ScreenCaptureService.EXTRA_BITRATE, preferences.videoBitrateMbps)
+                        putExtra(ScreenCaptureService.EXTRA_HEVC, preferences.useHevcIfAvailable)
+                        putExtra(ScreenCaptureService.EXTRA_RECORD_MIC, preferences.micEnabled && hasMicPerm)
+                        putExtra(ScreenCaptureService.EXTRA_MIC_MUTED, micMuted)
+                        putExtra(ScreenCaptureService.EXTRA_OUTPUT_PATH, outFile.absolutePath)
+                    }
+                    ContextCompat.startForegroundService(this, serviceIntent)
+                }.onFailure {
+                    Toast.makeText(this, "Recorder service failed to start", Toast.LENGTH_SHORT).show()
                 }
-                ContextCompat.startForegroundService(this, serviceIntent)
             }
 
             var pendingOutputFile by remember { mutableStateOf<File?>(null) }
@@ -302,16 +306,15 @@ class MainActivity : ComponentActivity() {
                             onToggleMicMute = {
                                 val nextMuted = !micMuted
                                 micMuted = nextMuted
-                                if (!nextMuted && !preferences.micEnabled) {
-                                    scope.launch {
-                                        settingsStore.updatePreferences { p -> p.copy(micEnabled = true) }
+                                if (recordingState.phase == RecordingPhase.RECORDING || recordingState.phase == RecordingPhase.PAUSED) {
+                                    runCatching {
+                                        val micIntent = Intent(this, ScreenCaptureService::class.java).apply {
+                                            action = ScreenCaptureService.ACTION_SET_MIC_MUTED
+                                            putExtra(ScreenCaptureService.EXTRA_MIC_MUTED, nextMuted)
+                                        }
+                                        startService(micIntent)
                                     }
                                 }
-                                val micIntent = Intent(this, ScreenCaptureService::class.java).apply {
-                                    action = ScreenCaptureService.ACTION_SET_MIC_MUTED
-                                    putExtra(ScreenCaptureService.EXTRA_MIC_MUTED, nextMuted)
-                                }
-                                startService(micIntent)
                                 Toast.makeText(
                                     this,
                                     if (nextMuted) "Mic muted" else "Mic unmuted",
@@ -339,10 +342,12 @@ class MainActivity : ComponentActivity() {
                             onStartOrResume = {
                                 if (recordingState.phase == RecordingPhase.PAUSED) {
                                     recordingEngine.togglePauseResume()
-                                    val resumeIntent = Intent(this, ScreenCaptureService::class.java).apply {
-                                        action = ScreenCaptureService.ACTION_RESUME
+                                    runCatching {
+                                        val resumeIntent = Intent(this, ScreenCaptureService::class.java).apply {
+                                            action = ScreenCaptureService.ACTION_RESUME
+                                        }
+                                        startService(resumeIntent)
                                     }
-                                    startService(resumeIntent)
                                 } else {
                                     recordingEngine.startRecordingWithCountdown(preferences.countdownSeconds) { outFile ->
                                         requestPermissionsAndStartRecorder(outFile)
@@ -351,17 +356,21 @@ class MainActivity : ComponentActivity() {
                             },
                             onPause = {
                                 recordingEngine.togglePauseResume()
-                                val pauseIntent = Intent(this, ScreenCaptureService::class.java).apply {
-                                    action = ScreenCaptureService.ACTION_PAUSE
+                                runCatching {
+                                    val pauseIntent = Intent(this, ScreenCaptureService::class.java).apply {
+                                        action = ScreenCaptureService.ACTION_PAUSE
+                                    }
+                                    startService(pauseIntent)
                                 }
-                                startService(pauseIntent)
                             },
                             onConfirmStop = {
                                 recordingEngine.stopRecording { path ->
-                                    val stopIntent = Intent(this, ScreenCaptureService::class.java).apply {
-                                        action = ScreenCaptureService.ACTION_STOP
+                                    runCatching {
+                                        val stopIntent = Intent(this, ScreenCaptureService::class.java).apply {
+                                            action = ScreenCaptureService.ACTION_STOP
+                                        }
+                                        startService(stopIntent)
                                     }
-                                    startService(stopIntent)
                                     if (!path.isNullOrBlank()) {
                                         scope.launch {
                                             val file = File(path)
@@ -378,13 +387,13 @@ class MainActivity : ComponentActivity() {
                                                 Toast.makeText(
                                                     this@MainActivity,
                                                     "Saved to Gallery. Tap Share to send video.",
-                                                Toast.LENGTH_LONG
+                                                    Toast.LENGTH_LONG
                                                 ).show()
                                                 shareVideoFile(file.absolutePath)
                                             } else {
                                                 Toast.makeText(
                                                     this@MainActivity,
-                                                    "No playable video frames captured. Try recording a few seconds.",
+                                                    "Recording finished; no video frames written yet.",
                                                     Toast.LENGTH_LONG
                                                 ).show()
                                             }
@@ -405,3 +414,4 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
+           
