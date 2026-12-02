@@ -4,9 +4,11 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.smartcreator.studio.branding.AspectRatioPreset
+import com.smartcreator.studio.branding.BrandingConfig
 import com.smartcreator.studio.branding.StudioPreferences
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -23,6 +25,14 @@ class StudioSettingsStore(private val context: Context) {
         val MIC_ENABLED = booleanPreferencesKey("mic_enabled")
         val COUNTDOWN_SEC = intPreferencesKey("countdown_sec")
         val DARK_THEME = booleanPreferencesKey("dark_theme")
+
+        val CHANNEL_NAME = stringPreferencesKey("branding_channel_name")
+        val TAGLINE = stringPreferencesKey("branding_tagline")
+        val HEADER_LOGO = stringPreferencesKey("branding_header_logo")
+        val FOOTER_LOGO = stringPreferencesKey("branding_footer_logo")
+        val HEADER_BG = longPreferencesKey("branding_header_bg")
+        val FOOTER_TEXT = stringPreferencesKey("branding_footer_text")
+        val FOOTER_BG = longPreferencesKey("branding_footer_bg")
     }
 
     val preferencesFlow: Flow<StudioPreferences> = context.studioDataStore.data.map { prefs ->
@@ -36,8 +46,20 @@ class StudioSettingsStore(private val context: Context) {
             videoBitrateMbps = prefs[Keys.BITRATE_MBPS] ?: 8,
             useHevcIfAvailable = prefs[Keys.USE_HEVC] ?: false,
             micEnabled = prefs[Keys.MIC_ENABLED] ?: true,
-            countdownSeconds = prefs[Keys.COUNTDOWN_SEC] ?: 3,
+            countdownSeconds = prefs[Keys.COUNTDOWN_SEC] ?: 2,
             darkTheme = prefs[Keys.DARK_THEME] ?: true
+        )
+    }
+
+    val brandingFlow: Flow<BrandingConfig> = context.studioDataStore.data.map { prefs ->
+        BrandingConfig(
+            channelName = prefs[Keys.CHANNEL_NAME] ?: "Logo name",
+            tagline = prefs[Keys.TAGLINE] ?: "Your custom branding",
+            headerLogoPath = prefs[Keys.HEADER_LOGO],
+            footerLogoPath = prefs[Keys.FOOTER_LOGO],
+            headerBgColorHex = prefs[Keys.HEADER_BG] ?: 0xFF141821L,
+            footerText = prefs[Keys.FOOTER_TEXT] ?: "Like = Subscribe",
+            footerBgColorHex = prefs[Keys.FOOTER_BG] ?: 0xFF141821L
         )
     }
 
@@ -53,7 +75,7 @@ class StudioSettingsStore(private val context: Context) {
                 videoBitrateMbps = prefs[Keys.BITRATE_MBPS] ?: 8,
                 useHevcIfAvailable = prefs[Keys.USE_HEVC] ?: false,
                 micEnabled = prefs[Keys.MIC_ENABLED] ?: true,
-                countdownSeconds = prefs[Keys.COUNTDOWN_SEC] ?: 3,
+                countdownSeconds = prefs[Keys.COUNTDOWN_SEC] ?: 2,
                 darkTheme = prefs[Keys.DARK_THEME] ?: true
             )
             val updated = transform(current)
@@ -64,6 +86,26 @@ class StudioSettingsStore(private val context: Context) {
             prefs[Keys.MIC_ENABLED] = updated.micEnabled
             prefs[Keys.COUNTDOWN_SEC] = updated.countdownSeconds
             prefs[Keys.DARK_THEME] = updated.darkTheme
+        }
+    }
+
+    suspend fun saveBranding(branding: BrandingConfig) {
+        context.studioDataStore.edit { prefs ->
+            prefs[Keys.CHANNEL_NAME] = branding.channelName
+            prefs[Keys.TAGLINE] = branding.tagline
+            if (branding.headerLogoPath != null) {
+                prefs[Keys.HEADER_LOGO] = branding.headerLogoPath
+            } else {
+                prefs.remove(Keys.HEADER_LOGO)
+            }
+            if (branding.footerLogoPath != null) {
+                prefs[Keys.FOOTER_LOGO] = branding.footerLogoPath
+            } else {
+                prefs.remove(Keys.FOOTER_LOGO)
+            }
+            prefs[Keys.HEADER_BG] = branding.headerBgColorHex
+            prefs[Keys.FOOTER_TEXT] = branding.footerText
+            prefs[Keys.FOOTER_BG] = branding.footerBgColorHex
         }
     }
 }
