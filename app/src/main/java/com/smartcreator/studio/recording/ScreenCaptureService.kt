@@ -1,159 +1,123 @@
-package com.smartcreator.studio.recording
+package com.smartcreator.studio.data
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.app.Service
 import android.content.Context
-import android.content.Intent
-import android.os.Build
-import android.os.IBinder
-import android.util.Log
-import androidx.core.app.NotificationCompat
-import com.smartcreator.studio.MainActivity
-import java.io.File
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.smartcreator.studio.branding.AspectRatioPreset
+import com.smartcreator.studio.branding.BrandingConfig
+import com.smartcreator.studio.branding.StudioPreferences
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 
-class ScreenCaptureService : Service() {
+private val Context.studioDataStore by preferencesDataStore(name = "studio_settings")
 
-    private var compositor: VideoCompositor? = null
-    private var foregroundActive = false
+class StudioSettingsStore(private val context: Context) {
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    private object Keys {
+        val ASPECT_PRESET = stringPreferencesKey("aspect_preset")
+        val FPS = intPreferencesKey("fps")
+        val BITRATE_MBPS = intPreferencesKey("bitrate_mbps")
+        val USE_HEVC = booleanPreferencesKey("use_hevc")
+        val MIC_ENABLED = booleanPreferencesKey("mic_enabled")
+        val COUNTDOWN_SEC = intPreferencesKey("countdown_sec")
+        val DARK_THEME = booleanPreferencesKey("dark_theme")
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        try {
-            when (intent?.action) {
-                ACTION_START -> {
-                    val width = ensureEven(intent.getIntExtra(EXTRA_WIDTH, 1080))
-                    val height = ensureEven(intent.getIntExtra(EXTRA_HEIGHT, 1920))
-                    val fps = intent.getIntExtra(EXTRA_FPS, 30)
-                    val bitrate = intent.getIntExtra(EXTRA_BITRATE, 8)
-                    val useHevc = intent.getBooleanExtra(EXTRA_HEVC, false)
-                    val recordMic = intent.getBooleanExtra(EXTRA_RECORD_MIC, false)
-                    val micMuted = intent.getBooleanExtra(EXTRA_MIC_MUTED, false)
-                    val outPath = intent.getStringExtra(EXTRA_OUTPUT_PATH)
-
-                    ensureNotificationStarted()
-                    if (!outPath.isNullOrBlank()) {
-                        beginSession(width, height, fps, bitrate, useHevc, recordMic, micMuted, File(outPath))
-                    }
-                }
-
-                ACTION_PAUSE -> compositor?.setPaused(true)
-                ACTION_RESUME -> compositor?.setPaused(false)
-                ACTION_SET_MIC_MUTED -> {
-                    val muted = intent.getBooleanExtra(EXTRA_MIC_MUTED, false)
-                    compositor?.setMicMuted(muted)
-                }
-
-                ACTION_STOP -> {
-                    stopSession()
-                    if (foregroundActive) {
-                        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-                        foregroundActive = false
-                    }
-                    stopSelf()
-                }
-            }
-        } catch (t: Throwable) {
-            Log.e("ScreenCaptureService", "Safe guard caught service error", t)
-        }
-        return START_NOT_STICKY
+        val CHANNEL_NAME = stringPreferencesKey("branding_channel_name")
+        val TAGLINE = stringPreferencesKey("branding_tagline")
+        val HEADER_LOGO = stringPreferencesKey("branding_header_logo")
+        val FOOTER_LOGO = stringPreferencesKey("branding_footer_logo")
+        val HEADER_BG = longPreferencesKey("branding_header_bg")
+        val HEADER_TEXT_COLOR = longPreferencesKey("branding_header_text_color")
+        val HEADER_FONT_ID = stringPreferencesKey("branding_header_font_id")
+        val FOOTER_TEXT = stringPreferencesKey("branding_footer_text")
+        val FOOTER_BG = longPreferencesKey("branding_footer_bg")
+        val FOOTER_TEXT_COLOR = longPreferencesKey("branding_footer_text_color")
+        val FOOTER_FONT_ID = stringPreferencesKey("branding_footer_font_id")
     }
 
-    private fun ensureEven(value: Int): Int {
-        val v = value.coerceIn(320, 1920)
-        return if (v % 2 == 0) v else v - 1
-    }
+    val preferencesFlow: Flow<StudioPreferences> = context.studioDataStore.data.map { prefs ->
+        val presetName = prefs[Keys.ASPECT_PRESET] ?: AspectRatioPreset.REEL_VERTICAL_9_16.name
+        val preset = runCatching { AspectRatioPreset.valueOf(presetName) }
+            .getOrDefault(AspectRatioPreset.REEL_VERTICAL_9_16)
 
-    private fun ensureNotificationStarted() {
-        val channelId = "smart_creator_recording_channel"
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                channelId,
-                "Smart Creator Studio Recording",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            manager.createNotificationChannel(channel)
-        }
-
-        val pendingIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        StudioPreferences(
+            aspectPreset = preset,
+            fps = prefs[Keys.FPS] ?: 30,
+            videoBitrateMbps = prefs[Keys.BITRATE_MBPS] ?: 8,
+            useHevcIfAvailable = prefs[Keys.USE_HEVC] ?: false,
+            micEnabled = prefs[Keys.MIC_ENABLED] ?: true,
+            countdownSeconds = prefs[Keys.COUNTDOWN_SEC] ?: 2,
+            darkTheme = prefs[Keys.DARK_THEME] ?: true
         )
+    }
 
-        val notification: Notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Smart Creator Studio")
-            .setContentText("Recording studio session...")
-            .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentIntent(pendingIntent)
-            .setOngoing(true)
-            .build()
+    val brandingFlow: Flow<BrandingConfig> = context.studioDataStore.data.map { prefs ->
+        BrandingConfig(
+            channelName = prefs[Keys.CHANNEL_NAME] ?: "Logo name",
+            tagline = prefs[Keys.TAGLINE] ?: "Your custom branding",
+            headerLogoPath = prefs[Keys.HEADER_LOGO],
+            footerLogoPath = prefs[Keys.FOOTER_LOGO],
+            headerBgColorHex = prefs[Keys.HEADER_BG] ?: 0xFF141821L,
+            headerTextColorHex = prefs[Keys.HEADER_TEXT_COLOR] ?: 0xFFFFFFFFL,
+            headerFontId = prefs[Keys.HEADER_FONT_ID] ?: "en_1",
+            footerText = prefs[Keys.FOOTER_TEXT] ?: "Like = Subscribe",
+            footerBgColorHex = prefs[Keys.FOOTER_BG] ?: 0xFF141821L,
+            footerTextColorHex = prefs[Keys.FOOTER_TEXT_COLOR] ?: 0xFFFFFFFFL,
+            footerFontId = prefs[Keys.FOOTER_FONT_ID] ?: "en_1"
+        )
+    }
 
-        runCatching {
-            startForeground(NOTIFICATION_ID, notification)
-            foregroundActive = true
-        }.onFailure {
-            manager.notify(NOTIFICATION_ID, notification)
+    suspend fun updatePreferences(transform: (StudioPreferences) -> StudioPreferences) {
+        context.studioDataStore.edit { prefs ->
+            val currentPreset = runCatching {
+                AspectRatioPreset.valueOf(prefs[Keys.ASPECT_PRESET] ?: AspectRatioPreset.REEL_VERTICAL_9_16.name)
+            }.getOrDefault(AspectRatioPreset.REEL_VERTICAL_9_16)
+
+            val current = StudioPreferences(
+                aspectPreset = currentPreset,
+                fps = prefs[Keys.FPS] ?: 30,
+                videoBitrateMbps = prefs[Keys.BITRATE_MBPS] ?: 8,
+                useHevcIfAvailable = prefs[Keys.USE_HEVC] ?: false,
+                micEnabled = prefs[Keys.MIC_ENABLED] ?: true,
+                countdownSeconds = prefs[Keys.COUNTDOWN_SEC] ?: 2,
+                darkTheme = prefs[Keys.DARK_THEME] ?: true
+            )
+            val updated = transform(current)
+            prefs[Keys.ASPECT_PRESET] = updated.aspectPreset.name
+            prefs[Keys.FPS] = updated.fps
+            prefs[Keys.BITRATE_MBPS] = updated.videoBitrateMbps
+            prefs[Keys.USE_HEVC] = updated.useHevcIfAvailable
+            prefs[Keys.MIC_ENABLED] = updated.micEnabled
+            prefs[Keys.COUNTDOWN_SEC] = updated.countdownSeconds
+            prefs[Keys.DARK_THEME] = updated.darkTheme
         }
     }
 
-    private fun beginSession(
-        width: Int,
-        height: Int,
-        fps: Int,
-        bitrate: Int,
-        useHevc: Boolean,
-        recordMic: Boolean,
-        micMuted: Boolean,
-        outputFile: File
-    ) {
-        stopSession()
-        runCatching {
-            val comp = VideoCompositor(width, height, fps, bitrate, useHevc, recordMic, outputFile)
-            compositor = comp
-            comp.setMicMuted(micMuted)
-            if (!comp.start()) {
-                compositor = null
+    suspend fun saveBranding(branding: BrandingConfig) {
+        context.studioDataStore.edit { prefs ->
+            prefs[Keys.CHANNEL_NAME] = branding.channelName
+            prefs[Keys.TAGLINE] = branding.tagline
+            if (branding.headerLogoPath != null) {
+                prefs[Keys.HEADER_LOGO] = branding.headerLogoPath
+            } else {
+                prefs.remove(Keys.HEADER_LOGO)
             }
-        }.onFailure {
-            Log.e("ScreenCaptureService", "Failed to begin VideoCompositor session", it)
-            compositor = null
+            if (branding.footerLogoPath != null) {
+                prefs[Keys.FOOTER_LOGO] = branding.footerLogoPath
+            } else {
+                prefs.remove(Keys.FOOTER_LOGO)
+            }
+            prefs[Keys.HEADER_BG] = branding.headerBgColorHex
+            prefs[Keys.HEADER_TEXT_COLOR] = branding.headerTextColorHex
+            prefs[Keys.HEADER_FONT_ID] = branding.headerFontId
+            prefs[Keys.FOOTER_TEXT] = branding.footerText
+            prefs[Keys.FOOTER_BG] = branding.footerBgColorHex
+            prefs[Keys.FOOTER_TEXT_COLOR] = branding.footerTextColorHex
+            prefs[Keys.FOOTER_FONT_ID] = branding.footerFontId
         }
-    }
-
-    private fun stopSession(): File? {
-        return runCatching {
-            val saved = compositor?.finishAndRelease()
-            compositor = null
-            saved
-        }.getOrNull()
-    }
-
-    override fun onDestroy() {
-        stopSession()
-        super.onDestroy()
-    }
-
-    companion object {
-        const val NOTIFICATION_ID = 4091
-        const val ACTION_START = "com.smartcreator.studio.action.START_CAPTURE"
-        const val ACTION_PAUSE = "com.smartcreator.studio.action.PAUSE_CAPTURE"
-        const val ACTION_RESUME = "com.smartcreator.studio.action.RESUME_CAPTURE"
-        const val ACTION_SET_MIC_MUTED = "com.smartcreator.studio.action.SET_MIC_MUTED"
-        const val ACTION_STOP = "com.smartcreator.studio.action.STOP_CAPTURE"
-
-        const val EXTRA_WIDTH = "extra_width"
-        const val EXTRA_HEIGHT = "extra_height"
-        const val EXTRA_FPS = "extra_fps"
-        const val EXTRA_BITRATE = "extra_bitrate"
-        const val EXTRA_HEVC = "extra_hevc"
-        const val EXTRA_RECORD_MIC = "extra_record_mic"
-        const val EXTRA_MIC_MUTED = "extra_mic_muted"
-        const val EXTRA_OUTPUT_PATH = "extra_output_path"
     }
 }
