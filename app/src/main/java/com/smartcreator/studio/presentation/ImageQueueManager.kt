@@ -10,6 +10,8 @@ import java.io.File
 data class SlideItem(
     val id: String,
     val filePath: String,
+    val pageIndex: Int = 0,
+    val pageCount: Int = 1,
     val rotationDegrees: Int = 0
 )
 
@@ -30,6 +32,40 @@ class ImageQueueManager(
         private set
 
     fun currentSlide(): SlideItem? = _slides.getOrNull(currentIndex)
+
+    fun expandFileToSlides(filePath: String, baseIdPrefix: String): List<SlideItem> {
+        val file = File(filePath)
+        if (!file.exists()) return emptyList()
+        if (file.extension.equals("pdf", ignoreCase = true)) {
+            val pages = getPdfPageCount(file).coerceAtLeast(1)
+            return (0 until pages).map { pIdx ->
+                SlideItem(
+                    id = "${baseIdPrefix}_p$pIdx",
+                    filePath = filePath,
+                    pageIndex = pIdx,
+                    pageCount = pages
+                )
+            }
+        }
+        return listOf(
+            SlideItem(
+                id = baseIdPrefix,
+                filePath = filePath,
+                pageIndex = 0,
+                pageCount = 1
+            )
+        )
+    }
+
+    private fun getPdfPageCount(pdfFile: File): Int {
+        return runCatching {
+            ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)?.use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    renderer.pageCount
+                }
+            }
+        }.getOrDefault(1)
+    }
 
     fun addSlides(newItems: List<SlideItem>) {
         if (newItems.isEmpty()) return
@@ -61,23 +97,37 @@ class ImageQueueManager(
         return currentSlide()
     }
 
-    private fun cacheKey(path: String, rotation: Int, maxDim: Int = 1080): String {
-        return "$path#$rotation#$maxDim"
+    private fun cacheKey(path: String, pageIndex: Int, rotation: Int, maxDim: Int = 1080): String {
+        return "$path#page=$pageIndex#rot=$rotation#max=$maxDim"
     }
 
     fun getCachedBitmap(slide: SlideItem, maxDimension: Int = 1080): Bitmap? {
-        return bitmapCache.get(cacheKey(slide.filePath, slide.rotationDegrees, maxDimension))
+        return bitmapCache.get(cacheKey(slide.filePath, slide.pageIndex, slide.rotationDegrees, maxDimension))
     }
 
-    fun decodeBitmap(path: String, maxDimension: Int = 1080, rotationDegrees: Int = 0): Bitmap? {
-        val key = cacheKey(path, rotationDegrees, maxDimension)
+    fun decodeSlideBitmap(slide: SlideItem, maxDimension: Int = 1080): Bitmap? {
+        return decodeBitmap(
+            path = slide.filePath,
+            maxDimension = maxDimension,
+            rotationDegrees = slide.rotationDegrees,
+            pageIndex = slide.pageIndex
+        )
+    }
+
+    fun decodeBitmap(
+        path: String,
+        maxDimension: Int = 1080,
+        rotationDegrees: Int = 0,
+        pageIndex: Int = 0
+    ): Bitmap? {
+        val key = cacheKey(path, pageIndex, rotationDegrees, maxDimension)
         bitmapCache.get(key)?.let { return it }
 
         return runCatching {
             val file = File(path)
             if (!file.exists()) return null
             val raw = if (file.extension.equals("pdf", ignoreCase = true)) {
-                renderPdfPage(file, 0, maxDimension)
+                renderPdfPage(file, pageIndex, maxDimension)
             } else {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(path, bounds)
