@@ -24,11 +24,12 @@ class ProjectRepository(
     fun copyMediaToLocalCache(uri: Uri, prefix: String = "slide"): String? {
         return runCatching {
             val resolver = context.contentResolver
-            val mime = resolver.getType(uri) ?: "image/jpeg"
+            val mime = (resolver.getType(uri) ?: "").lowercase()
+            val uriStr = uri.toString().lowercase()
             val ext = when {
-                mime.contains("pdf") -> "pdf"
-                mime.contains("png") -> "png"
-                mime.contains("webp") -> "webp"
+                mime.contains("pdf") || uriStr.endsWith(".pdf") -> "pdf"
+                mime.contains("png") || uriStr.endsWith(".png") -> "png"
+                mime.contains("webp") || uriStr.endsWith(".webp") -> "webp"
                 else -> "jpg"
             }
             val dir = File(context.filesDir, "studio_media").apply { mkdirs() }
@@ -38,7 +39,7 @@ class ProjectRepository(
                     input.copyTo(output)
                 }
             } ?: return null
-            outFile.absolutePath
+            if (outFile.exists() && outFile.length() > 0L) outFile.absolutePath else null
         }.getOrNull()
     }
 
