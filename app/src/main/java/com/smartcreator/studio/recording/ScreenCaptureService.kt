@@ -7,7 +7,6 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
@@ -18,7 +17,7 @@ import java.io.File
 class ScreenCaptureService : Service() {
 
     private var compositor: VideoCompositor? = null
-    private var isForegroundStarted = false
+    private var foregroundActive = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -35,7 +34,7 @@ class ScreenCaptureService : Service() {
                     val micMuted = intent.getBooleanExtra(EXTRA_MIC_MUTED, false)
                     val outPath = intent.getStringExtra(EXTRA_OUTPUT_PATH)
 
-                    startForegroundSafe(includeMicType = recordMic)
+                    ensureNotificationStarted()
                     if (!outPath.isNullOrBlank()) {
                         beginSession(width, height, fps, bitrate, useHevc, recordMic, micMuted, File(outPath))
                     }
@@ -50,15 +49,15 @@ class ScreenCaptureService : Service() {
 
                 ACTION_STOP -> {
                     stopSession()
-                    if (isForegroundStarted) {
+                    if (foregroundActive) {
                         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-                        isForegroundStarted = false
+                        foregroundActive = false
                     }
                     stopSelf()
                 }
             }
         } catch (t: Throwable) {
-            Log.e("ScreenCaptureService", "Error in onStartCommand", t)
+            Log.e("ScreenCaptureService", "Safe guard caught service error", t)
         }
         return START_NOT_STICKY
     }
@@ -68,7 +67,7 @@ class ScreenCaptureService : Service() {
         return if (v % 2 == 0) v else v - 1
     }
 
-    private fun startForegroundSafe(includeMicType: Boolean) {
+    private fun ensureNotificationStarted() {
         val channelId = "smart_creator_recording_channel"
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -89,30 +88,17 @@ class ScreenCaptureService : Service() {
 
         val notification: Notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("Smart Creator Studio")
-            .setContentText("Recording 9:16 reel session...")
+            .setContentText("Recording studio session...")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .build()
 
         runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                val fgType = if (includeMicType) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                } else {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                }
-                startForeground(NOTIFICATION_ID, notification, fgType)
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
-            isForegroundStarted = true
+            startForeground(NOTIFICATION_ID, notification)
+            foregroundActive = true
         }.onFailure {
-            Log.w("ScreenCaptureService", "Foreground type fallback", it)
-            runCatching {
-                startForeground(NOTIFICATION_ID, notification)
-                isForegroundStarted = true
-            }
+            manager.notify(NOTIFICATION_ID, notification)
         }
     }
 
@@ -127,19 +113,25 @@ class ScreenCaptureService : Service() {
         outputFile: File
     ) {
         stopSession()
-        val comp = VideoCompositor(width, height, fps, bitrate, useHevc, recordMic, outputFile)
-        compositor = comp
-        comp.setMicMuted(micMuted)
-        if (!comp.start()) {
-            Log.e("ScreenCaptureService", "Could not start VideoCompositor")
+        runCatching {
+            val comp = VideoCompositor(width, height, fps, bitrate, useHevc, recordMic, outputFile)
+            compositor = comp
+            comp.setMicMuted(micMuted)
+            if (!comp.start()) {
+                compositor = null
+            }
+        }.onFailure {
+            Log.e("ScreenCaptureService", "Failed to begin VideoCompositor session", it)
             compositor = null
         }
     }
 
     private fun stopSession(): File? {
-        val saved = compositor?.finishAndRelease()
-        compositor = null
-        return saved
+        return runCatching {
+            val saved = compositor?.finishAndRelease()
+            compositor = null
+            saved
+        }.getOrNull()
     }
 
     override fun onDestroy() {
