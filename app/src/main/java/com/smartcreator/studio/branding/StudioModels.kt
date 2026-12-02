@@ -27,7 +27,8 @@ enum class DrawingTool(val label: String) {
 data class BrandingConfig(
     val channelName: String = "Logo name",
     val tagline: String = "Your custom branding",
-    val logoImagePath: String? = null,
+    val headerLogoPath: String? = null,
+    val footerLogoPath: String? = null,
     val headerBgColorHex: Long = 0xFF141821,
     val headerTextColorHex: Long = 0xFFFFFFFF,
     val showHeader: Boolean = true,
