@@ -18,28 +18,32 @@ class CameraPreviewManager(private val context: Context) {
         zoomRatio: Float = 1f,
         onError: (String) -> Unit = {}
     ) {
-        val providerFuture = ProcessCameraProvider.getInstance(context)
-        providerFuture.addListener({
-            runCatching {
-                val provider = providerFuture.get()
-                cameraProvider = provider
-                val selector = if (useFrontCamera) {
-                    CameraSelector.DEFAULT_FRONT_CAMERA
-                } else {
-                    CameraSelector.DEFAULT_BACK_CAMERA
+        runCatching {
+            val providerFuture = ProcessCameraProvider.getInstance(context)
+            providerFuture.addListener({
+                runCatching {
+                    val provider = providerFuture.get()
+                    cameraProvider = provider
+                    val selector = if (useFrontCamera) {
+                        CameraSelector.DEFAULT_FRONT_CAMERA
+                    } else {
+                        CameraSelector.DEFAULT_BACK_CAMERA
+                    }
+                    val preview = Preview.Builder().build().also {
+                        it.setSurfaceProvider(previewView.surfaceProvider)
+                    }
+                    provider.unbindAll()
+                    val camera = provider.bindToLifecycle(lifecycleOwner, selector, preview)
+                    val minZoom = camera.cameraInfo.zoomState.value?.minZoomRatio ?: 1f
+                    val maxZoom = camera.cameraInfo.zoomState.value?.maxZoomRatio ?: 4f
+                    camera.cameraControl.setZoomRatio(zoomRatio.coerceIn(minZoom, maxZoom))
+                }.onFailure { err ->
+                    onError(err.localizedMessage ?: "Camera preview unavailable")
                 }
-                val preview = Preview.Builder().build().also {
-                    it.setSurfaceProvider(previewView.surfaceProvider)
-                }
-                provider.unbindAll()
-                val camera = provider.bindToLifecycle(lifecycleOwner, selector, preview)
-                val minZoom = camera.cameraInfo.zoomState.value?.minZoomRatio ?: 1f
-                val maxZoom = camera.cameraInfo.zoomState.value?.maxZoomRatio ?: 4f
-                camera.cameraControl.setZoomRatio(zoomRatio.coerceIn(minZoom, maxZoom))
-            }.onFailure { err ->
-                onError(err.localizedMessage ?: "Camera preview failed")
-            }
-        }, ContextCompat.getMainExecutor(context))
+            }, ContextCompat.getMainExecutor(context))
+        }.onFailure { err ->
+            onError(err.localizedMessage ?: "Camera init failed")
+        }
     }
 
     fun unbind() {
