@@ -2,6 +2,8 @@ package com.smartcreator.studio.presentation
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.graphics.Rect
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
@@ -12,7 +14,8 @@ data class SlideItem(
     val filePath: String,
     val pageIndex: Int = 0,
     val pageCount: Int = 1,
-    val rotationDegrees: Int = 0
+    val rotationDegrees: Int = 0,
+    val cropNormalized: Float = 0f // 0f = full image, 0.12f = 12% center crop, 0.24f = 24% center crop
 )
 
 class ImageQueueManager(
@@ -33,12 +36,32 @@ class ImageQueueManager(
 
     fun currentSlide(): SlideItem? = _slides.getOrNull(currentIndex)
 
+    fun rotateCurrentSlide(deltaDegrees: Int = 90): SlideItem? {
+        val slide = _slides.getOrNull(currentIndex) ?: return null
+        val nextRot = ((slide.rotationDegrees + deltaDegrees) % 360 + 360) % 360
+        val updated = slide.copy(rotationDegrees = nextRot)
+        _slides[currentIndex] = updated
+        return updated
+    }
+
+    fun cycleCropCurrentSlide(): SlideItem? {
+        val slide = _slides.getOrNull(currentIndex) ?: return null
+        val nextCrop = when {
+            slide.cropNormalized < 0.05f -> 0.14f
+            slide.cropNormalized < 0.20f -> 0.26f
+            else -> 0f
+        }
+        val updated = slide.copy(cropNormalized = nextCrop)
+        _slides[currentIndex] = updated
+        return updated
+    }
+
     fun expandFileToSlides(filePath: String, baseIdPrefix: String): List<SlideItem> {
         val file = File(filePath)
         if (!file.exists()) return emptyList()
         if (file.extension.equals("pdf", ignoreCase = true)) {
-            val pages: Int = getPdfPageCount(file).coerceAtLeast(1)
-            return (0 until pages).map { pIdx: Int ->
+            val pages = getPdfPageCount(file).coerceAtLeast(1)
+            return (0 until pages).map { pIdx ->
                 SlideItem(
                     id = "${baseIdPrefix}_p$pIdx",
                     filePath = filePath,
@@ -58,17 +81,13 @@ class ImageQueueManager(
     }
 
     private fun getPdfPageCount(pdfFile: File): Int {
-        return try {
-            val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY) ?: return 1
-            pfd.use { descriptor ->
-                PdfRenderer(descriptor).use { renderer ->
-                    val count: Int = renderer.pageCount
-                    if (count > 0) count else 1
+        return runCatching {
+            ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)?.use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    renderer.pageCount
                 }
             }
-        } catch (_: Throwable) {
-            1
-        }
+        }.getOrDefault(1)
     }
 
     fun addSlides(newItems: List<SlideItem>) {
@@ -101,12 +120,21 @@ class ImageQueueManager(
         return currentSlide()
     }
 
-    private fun cacheKey(path: String, pageIndex: Int, rotation: Int, maxDim: Int = 1080): String {
-        return "$path#page=$pageIndex#rot=$rotation#max=$maxDim"
+    private fun cacheKey(
+        path: String,
+        pageIndex: Int,
+        rotation: Int,
+        cropNormalized: Float,
+        maxDim: Int = 1080
+    ): String {
+        val cropCode = (cropNormalized * 100).toInt()
+        return "$path#page=$pageIndex#rot=$rotation#crop=$cropCode#max=$maxDim"
     }
 
     fun getCachedBitmap(slide: SlideItem, maxDimension: Int = 1080): Bitmap? {
-        return bitmapCache.get(cacheKey(slide.filePath, slide.pageIndex, slide.rotationDegrees, maxDimension))
+        return bitmapCache.get(
+            cacheKey(slide.filePath, slide.pageIndex, slide.rotationDegrees, slide.cropNormalized, maxDimension)
+        )
     }
 
     fun decodeSlideBitmap(slide: SlideItem, maxDimension: Int = 1080): Bitmap? {
@@ -114,7 +142,8 @@ class ImageQueueManager(
             path = slide.filePath,
             maxDimension = maxDimension,
             rotationDegrees = slide.rotationDegrees,
-            pageIndex = slide.pageIndex
+            pageIndex = slide.pageIndex,
+            cropNormalized = slide.cropNormalized
         )
     }
 
@@ -122,9 +151,10 @@ class ImageQueueManager(
         path: String,
         maxDimension: Int = 1080,
         rotationDegrees: Int = 0,
-        pageIndex: Int = 0
+        pageIndex: Int = 0,
+        cropNormalized: Float = 0f
     ): Bitmap? {
-        val key = cacheKey(path, pageIndex, rotationDegrees, maxDimension)
+        val key = cacheKey(path, pageIndex, rotationDegrees, cropNormalized, maxDimension)
         bitmapCache.get(key)?.let { return it }
 
         return runCatching {
@@ -148,11 +178,22 @@ class ImageQueueManager(
                 )
             } ?: return null
 
-            val finalBitmap = if (rotationDegrees % 360 != 0) {
-                val matrix = android.graphics.Matrix().apply { postRotate(rotationDegrees.toFloat()) }
-                Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+            val cropped = if (cropNormalized > 0.01f && raw.width > 10 && raw.height > 10) {
+                val insetX = (raw.width * cropNormalized.coerceIn(0f, 0.35f)).toInt()
+                val insetY = (raw.height * cropNormalized.coerceIn(0f, 0.35f)).toInt()
+                val cw = (raw.width - insetX * 2).coerceAtLeast(16)
+                val ch = (raw.height - insetY * 2).coerceAtLeast(16)
+                val rect = Rect(insetX, insetY, (insetX + cw).coerceAtMost(raw.width), (insetY + ch).coerceAtMost(raw.height))
+                Bitmap.createBitmap(raw, rect.left, rect.top, rect.width(), rect.height())
             } else {
                 raw
+            }
+
+            val finalBitmap = if (rotationDegrees % 360 != 0) {
+                val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
+                Bitmap.createBitmap(cropped, 0, 0, cropped.width, cropped.height, matrix, true)
+            } else {
+                cropped
             }
             bitmapCache.put(key, finalBitmap)
             finalBitmap
