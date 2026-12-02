@@ -26,10 +26,10 @@ class ScreenCaptureService : Service() {
         try {
             when (intent?.action) {
                 ACTION_START -> {
-                    val width = ensureEven(intent.getIntExtra(EXTRA_WIDTH, 720))
-                    val height = ensureEven(intent.getIntExtra(EXTRA_HEIGHT, 1280))
+                    val width = ensureEven(intent.getIntExtra(EXTRA_WIDTH, 1080))
+                    val height = ensureEven(intent.getIntExtra(EXTRA_HEIGHT, 1920))
                     val fps = intent.getIntExtra(EXTRA_FPS, 30)
-                    val bitrate = intent.getIntExtra(EXTRA_BITRATE, 6)
+                    val bitrate = intent.getIntExtra(EXTRA_BITRATE, 8)
                     val useHevc = intent.getBooleanExtra(EXTRA_HEVC, false)
                     val recordMic = intent.getBooleanExtra(EXTRA_RECORD_MIC, false)
                     val micMuted = intent.getBooleanExtra(EXTRA_MIC_MUTED, false)
@@ -89,7 +89,7 @@ class ScreenCaptureService : Service() {
 
         val notification: Notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("Smart Creator Studio")
-            .setContentText("Recording MP4 studio session...")
+            .setContentText("Recording 9:16 reel session...")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
