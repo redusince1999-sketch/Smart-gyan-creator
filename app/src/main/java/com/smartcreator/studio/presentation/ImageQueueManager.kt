@@ -15,7 +15,7 @@ data class SlideItem(
     val pageIndex: Int = 0,
     val pageCount: Int = 1,
     val rotationDegrees: Int = 0,
-    val cropNormalized: Float = 0f // 0f = full image, 0.12f = 12% center crop, 0.24f = 24% center crop
+    val cropNormalized: Float = 0f
 )
 
 class ImageQueueManager(
@@ -60,8 +60,8 @@ class ImageQueueManager(
         val file = File(filePath)
         if (!file.exists()) return emptyList()
         if (file.extension.equals("pdf", ignoreCase = true)) {
-            val pages = getPdfPageCount(file).coerceAtLeast(1)
-            return (0 until pages).map { pIdx ->
+            val pages: Int = getPdfPageCount(file).coerceAtLeast(1)
+            return (0 until pages).map { pIdx: Int ->
                 SlideItem(
                     id = "${baseIdPrefix}_p$pIdx",
                     filePath = filePath,
@@ -81,13 +81,17 @@ class ImageQueueManager(
     }
 
     private fun getPdfPageCount(pdfFile: File): Int {
-        return runCatching {
-            ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)?.use { pfd ->
-                PdfRenderer(pfd).use { renderer ->
-                    renderer.pageCount
+        return try {
+            val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY) ?: return 1
+            pfd.use { fileDescriptor ->
+                val renderer = PdfRenderer(fileDescriptor)
+                renderer.use { pdfRenderer ->
+                    pdfRenderer.pageCount.coerceAtLeast(1)
                 }
             }
-        }.getOrDefault(1)
+        } catch (_: Throwable) {
+            1
+        }
     }
 
     fun addSlides(newItems: List<SlideItem>) {
@@ -201,24 +205,29 @@ class ImageQueueManager(
     }
 
     private fun renderPdfPage(pdfFile: File, pageIndex: Int, maxDimension: Int = 1080): Bitmap? {
-        return runCatching {
-            ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)?.use { pfd ->
-                PdfRenderer(pfd).use { renderer ->
-                    if (pageIndex !in 0 until renderer.pageCount) return null
-                    renderer.openPage(pageIndex).use { page ->
+        return try {
+            val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY) ?: return null
+            pfd.use { fileDescriptor ->
+                val renderer = PdfRenderer(fileDescriptor)
+                renderer.use { pdfRenderer ->
+                    if (pageIndex !in 0 until pdfRenderer.pageCount) return null
+                    val page = pdfRenderer.openPage(pageIndex)
+                    page.use { pdfPage ->
                         val scale = minOf(
-                            maxDimension.toFloat() / page.width.coerceAtLeast(1),
-                            maxDimension.toFloat() / page.height.coerceAtLeast(1),
+                            maxDimension.toFloat() / pdfPage.width.coerceAtLeast(1),
+                            maxDimension.toFloat() / pdfPage.height.coerceAtLeast(1),
                             1.5f
                         )
-                        val width = (page.width * scale).toInt().coerceAtLeast(1)
-                        val height = (page.height * scale).toInt().coerceAtLeast(1)
-                        Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565).also { bmp ->
-                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        }
+                        val width = (pdfPage.width * scale).toInt().coerceAtLeast(1)
+                        val height = (pdfPage.height * scale).toInt().coerceAtLeast(1)
+                        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
+                        pdfPage.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        bmp
                     }
                 }
             }
-        }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        }
     }
 }
